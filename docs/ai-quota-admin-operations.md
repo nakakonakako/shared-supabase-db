@@ -1,6 +1,6 @@
 # AI quota 開発者例外の管理
 
-この仕組みは `developer_user_id` の設定・解除専用。各操作は手動起動し、対象の既存 `development-db-apply` / `production-db-apply` Environment の承認を通る。migration apply workflow と資格情報は別である。main の最新コミット、Environment の承認と main 限定、接続先 project ref、DB 内 identity marker を照合し、不一致なら停止する。例外は OCR・チャット・CSV 列推定の日次 user/global 上限と未知利用ブレーカーを除外し、緊急停止・同時実行・月次計測費用上限は維持する。対象ユーザーの AI 利用は日次集計にも含まれない。
+この仕組みは `developer_user_ids`（最大2アカウント）の追加・削除・全解除専用。各操作は手動起動し、対象の既存 `development-db-apply` / `production-db-apply` Environment の承認を通る。migration apply workflow と資格情報は別である。main の最新コミット、Environment の承認と main 限定、接続先 project ref、DB 内 identity marker を照合し、不一致なら停止する。例外は OCR・チャット・CSV 列推定の日次 user/global 上限と未知利用ブレーカーを除外し、緊急停止・同時実行・月次計測費用上限は維持する。対象ユーザーの AI 利用は日次集計にも含まれない。
 
 ## 前提と権限
 
@@ -14,8 +14,10 @@
 
 1. Dev migration plan、別途承認された migration 適用・Reader postflight を実施し、専用資格情報を別途承認して設定する。migration の事前条件や適用成否は hosted 環境で未検証である。失敗時は中止し調査する。
 2. main から `DB check (Reader only)` を `target=dev` で手動実行する。Dev Reader とDB marker・migration履歴・両アプリ契約を読み取り専用で確認し、履歴が`IN_SYNC`ならquota/管理権限も確認する。job summaryで`IN_SYNC`と`AI quota integrity: PASS`を確認する。既存の破壊的な隔離SQLテストは hosted DB では実行しない。このチェックは設定値や実際のOCR動作を確認しない。
-3. `Manage AI quota developer exception` を Dev で `set` にして対象UUIDを指定し、承認する（承認は1回）。`expected_fingerprint` は空でよい。更新は行ロック・事前値照合・アカウント確認・更新後確認・監査記録を同一トランザクションで行う。コミット後、同じjobが当該runの監査記録と現在値を照合し、結果をjob summaryに出す。`verified:` が出れば追加の `preview` / `audit` は不要。実際のOCR動作はDevで確認する。解除は `clear` を同様に実行する。確認済みの値からの変更に限定したい場合だけ、先に `preview` を実行してその指紋を `expected_fingerprint` に指定する（承認は2回になる）。
-4. Dev の結果をレビュー後、本番の migration plan、別途承認された適用・Reader postflight、専用資格情報設定を実施する。対象本番アカウントを独立に確認し、本番の `set` を承認する。両環境の UUID が同一とは仮定しない。
+3. `Manage AI quota developer exception` を Dev で `add` にして対象UUIDを指定し、承認する（承認は1回、1回の実行で1アカウント）。`expected_fingerprint` は空でよい。更新は行ロック・事前値照合・アカウント確認・更新後確認・監査記録を同一トランザクションで行う。コミット後、同じjobが当該runの監査記録と現在値を照合し、結果をjob summaryに出す。`verified:` が出れば追加の `preview` / `audit` は不要。実際のAI動作はDevで確認する。1件外すときは `remove` に対象UUIDを、全件外すときは `clear` を同様に実行する。確認済みの状態からの変更に限定したい場合だけ、先に `preview` を実行してその集合指紋を `expected_fingerprint` に指定する（承認は2回になる）。
+
+   `preview` は「集合指紋・件数・各アカウントの指紋（並べ替え済み）」を返す。集合指紋は各アカウントの指紋を並べ替えて連結した値のSHA-256で、0件なら `none`。1件だけのときも集合指紋はそのアカウントの指紋とは異なる。`20261130090000` より前に確認した指紋は `expected_fingerprint` に使えない。
+4. Dev の結果をレビュー後、本番の migration plan、別途承認された適用・Reader postflight、専用資格情報設定を実施する。対象本番アカウントを独立に確認し、本番の `add` を承認する。両環境の UUID が同一とは仮定しない。
 5. GitHub Actions の実行履歴とDB監査記録を照合する。`audit` に元の run ID を指定すると操作・actor・前後指紋を参照できる。DB記録と更新は原子的だが、actor/run ID は専用資格情報を使うクライアントから渡されるため、GitHub実行履歴との照合が必要。資格情報を持つ管理者からの偽装やDB管理者による改変に対する改ざん防止ログではない。
 
 結果不明・接続切断時、または `change was committed but verification failed` で失敗した場合は再試行せず、同じ run ID の `audit` と新しい `preview` を照合して確定する。同じrunのRe-runは、監査表のrun ID重複によりDBが拒否する。対象が不正、状態が変わった、監査が見つからない、または確認できない場合は停止して調査する。これらの操作を実行する前に個別の承認を得る。
@@ -28,7 +30,7 @@ Devと本番それぞれ同じ順序で独立に行う。各DB変更、Secret登
 2. 対象の既存apply Environmentに、その環境専用の新しいSecretを安全に登録する。Secretの登録自体はEnvironmentレビューを発生させないため、事前に別途承認を得る。値は安全な管理経路で発行し、ログ・入力欄・シェル履歴に記録しない。
 3. `Provision AI quota admin password` をmainから対象を選び手動実行し、対象Environmentで承認する。workflowは最新main、Environment保護、Writer接続設定、同一接続でDB markerとpostgresのCREATEROLE・対象roleへのADMIN OPTION・対象role属性を検査する。libpqの `PQencryptPasswordConn` でSCRAM verifierを生成し、平文ではなくverifierを `ALTER ROLE` に渡す。DBログにverifierが残る可能性があり、verifierも機密としてDBログのアクセスを制限する。管理ロールや権限は追加しない。superuser以外には両権限が必要。新migrationでのロール作成者へのADMIN OPTIONはPostgreSQL 17の通常動作だが、hosted上では未確認であり、権限不足なら変更前に停止する。
 4. 同じworkflowが専用ログインによる別接続でパスワード認証とDB identityを確認する。失敗やタイムアウトは更新済みか不明として扱い、再試行しない。失敗時はSecretと対象環境、実行履歴を管理者が確認する。復旧の再設定には新たな承認が必要。以前のSecretを上書きした場合、以前の接続は使えなくなる可能性がある。
-5. 対象アカウントを確認し、`set`を手動実行・Environment承認する。job summaryの`verified:`を確認してから、対象環境のOCR動作を確認する。不一致・エラー・結果不明なら停止し、auditとpreviewで確認する。
+5. 対象アカウントを確認し、`add`を手動実行・Environment承認する。job summaryの`verified:`を確認してから、対象環境のOCR動作を確認する。不一致・エラー・結果不明なら停止し、auditとpreviewで確認する。
 
 パスワード再設定は手順2〜4を再度行う。Dev完了後に本番も別途計画・承認し、同じ順序を繰り返す。workflowは失敗時にDBエラー本文や資格情報を表示しない。再設定時は一時的にアカウント管理workflowが使えなくなる可能性がある。対象アカウントのOCR例外はパスワード変更では切り替わらない。
 
