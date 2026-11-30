@@ -70,13 +70,75 @@ admin.validate_connection = lambda env, target: None  # hosted-only guard; this 
 raise SystemExit(admin.main())
 PY
 }
+# The management script targets the list operations added by 20261130090000;
+# it is exercised end to end after that migration below.
 USER_A=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
-script_run set "$USER_A" '' 105 | grep -q '^verified: audit record for run 105'
-[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == "$FINGERPRINT" ]]
-if script_run clear '' none 106 >/dev/null 2>&1; then echo 'Expected stale fingerprint to fail' >&2; exit 1; fi
-if script_run clear '' '' 105 >/dev/null 2>&1; then echo 'Expected replayed run ID to fail' >&2; exit 1; fi
-[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == "$FINGERPRINT" ]]
-script_run clear '' '' 107 | grep -q '^verified: audit record for run 107'
-[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == none ]]
-[[ "$(psql "$DB" -X -Atqc 'SELECT count(*) FROM ai_quota_admin.operation_log')" == 4 ]]
-echo 'PASS: bounded admin role, account checks, audit, identity, stale/replay, one-run verification and Reader diagnostics'
+echo 'PASS: bounded admin role, account checks, audit, identity, stale/replay and Reader diagnostics'
+
+# --- 20261130090000: up to two developers ---------------------------------
+USER_F=ffffffff-ffff-4fff-8fff-ffffffffffff
+USER_G=99999999-9999-4999-8999-999999999999
+psql "$DB" -X -v ON_ERROR_STOP=1 -q -c "INSERT INTO auth.users VALUES ('$USER_F',now(),now(),false,NULL,NULL),('$USER_G',now(),now(),false,NULL,NULL)"
+# Start from one developer set with the old function, so the carry-over is exercised.
+[[ "$(admin "SELECT changed FROM ai_quota_admin.change_developer('dev','set','none','$USER_A','tester',108)")" == t ]]
+for m in 20261123180000_ai_quota_gemini_3_8_flash_settings 20261129120000_ai_quota_developer_exception_all_kinds 20261130090000_ai_quota_multiple_developers; do
+  psql "$DB" -X -v ON_ERROR_STOP=1 -f "supabase/migrations/$m.sql" >/dev/null
+done
+psql "$DB" -X -v ON_ERROR_STOP=1 -q -c "INSERT INTO supabase_migrations.schema_migrations(version) VALUES ('20261123180000'),('20261129120000'),('20261130090000')"
+psql "$DB" -X -v ON_ERROR_STOP=1 -c 'SET ROLE migration_preflight_reader' -f supabase/diagnostics/verify_s1_06_ai_quota_integrity.sql >/dev/null
+psql "$DB" -X -v ON_ERROR_STOP=1 -c 'SET ROLE migration_preflight_reader' -f supabase/diagnostics/verify_ai_quota_admin_integrity.sql >/dev/null
+[[ "$(psql "$DB" -X -Atqc 'SELECT developer_user_ids::text FROM ai_quota.settings WHERE id=1')" == "{$USER_A}" ]]
+[[ "$(psql "$DB" -X -Atqc "SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid='ai_quota.settings'::regclass AND attname='developer_user_id' AND NOT attisdropped")" == 0 ]]
+psql "$DB" -X -v ON_ERROR_STOP=1 -f supabase/tests/ai_quota/test_multiple_developers.sql >/dev/null
+
+fp() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+set_fp() {  # member UUIDs -> set fingerprint
+  local fps; fps="$(for u in "$@"; do fp "$u"; done | sort | paste -sd, -)"
+  printf '%s' "$fps" | sha256sum | cut -d' ' -f1
+}
+FP_A="$(fp "$USER_A")"; FP_F="$(fp "$USER_F")"
+SET_A="$(set_fp "$USER_A")"; SET_AF="$(set_fp "$USER_A" "$USER_F")"; SET_F="$(set_fp "$USER_F")"
+[[ "$SET_A" != "$FP_A" ]]
+[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == "$SET_A|1|$FP_A" ]]
+# The single-account operation is gone; ineligible, duplicate and stale requests fail.
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','set','$SET_A','$USER_F','tester',110)"
+for bad in bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb cccccccc-cccc-4ccc-8ccc-cccccccccccc dddddddd-dddd-4ddd-8ddd-dddddddddddd eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee; do
+  expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','add','$SET_A','$bad','tester',111)"
+done
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','add','$SET_A','$USER_A','tester',112)"
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','add','$FP_A','$USER_F','tester',113)"
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','add','$SET_A',NULL,'tester',114)"
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','clear','$SET_A','$USER_A','tester',115)"
+[[ "$(admin "SELECT old_fingerprint || '|' || new_fingerprint FROM ai_quota_admin.change_developer('dev','add','$SET_A','$USER_F','tester',116)")" == "$SET_A|$SET_AF" ]]
+expected_members="$(printf '%s\n' "$FP_A" "$FP_F" | sort | paste -sd, -)"
+[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == "$SET_AF|2|$expected_members" ]]
+[[ "$(admin "SELECT operation || '|' || actor || '|' || before_fingerprint || '|' || after_fingerprint FROM ai_quota_admin.audit_developer('dev',116)")" == "add|tester|$SET_A|$SET_AF" ]]
+# Cap of two; replayed run IDs and unlisted removals fail.
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','add','$SET_AF','$USER_G','tester',117)"
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','remove','$SET_AF','$USER_G','tester',118)"
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','remove','$SET_AF','$USER_A','tester',116)"
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('production','remove','$SET_AF','$USER_A','tester',119)"
+# A banned account that is listed can still be removed.
+psql "$DB" -X -v ON_ERROR_STOP=1 -q -c "UPDATE auth.users SET banned_until = now() + interval '1 day' WHERE id = '$USER_A'"
+[[ "$(admin "SELECT new_fingerprint FROM ai_quota_admin.change_developer('dev','remove','$SET_AF','$USER_A','tester',120)")" == "$SET_F" ]]
+psql "$DB" -X -v ON_ERROR_STOP=1 -q -c "UPDATE auth.users SET banned_until = NULL WHERE id = '$USER_A'"
+[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == "$SET_F|1|$FP_F" ]]
+[[ "$(admin "SELECT operation || ':' || actor FROM ai_quota_admin.audit_developer('dev',102)")" == set:tester ]]
+[[ "$(admin "SELECT after_fingerprint FROM ai_quota_admin.audit_developer('dev',102)")" == "$FINGERPRINT" ]]
+[[ "$(admin "SELECT new_fingerprint FROM ai_quota_admin.change_developer('dev','clear','$SET_F',NULL,'tester',121)")" == none ]]
+expect_denied "SELECT * FROM ai_quota_admin.change_developer('dev','clear','none',NULL,'tester',122)"
+[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == "none|0|" ]]
+expect_denied "SELECT * FROM ai_quota.settings"
+expect_denied "SELECT ai_quota_admin.set_fingerprint(ARRAY['$USER_A']::uuid[])"
+# End to end through the script: one invocation changes, audits and re-reads the set.
+script_run add "$USER_A" '' 123 | grep -q '^verified: audit record for run 123'
+script_run add "$USER_F" "$SET_A" 124 | grep -q '^verified: audit record for run 124'
+if script_run add "$USER_G" '' 125 >/dev/null 2>&1; then echo 'Expected the cap to stop a third account' >&2; exit 1; fi
+if script_run remove "$USER_A" "$SET_A" 126 >/dev/null 2>&1; then echo 'Expected stale set fingerprint to fail' >&2; exit 1; fi
+script_run preview '' '' 127 | grep -q "^current set fingerprint: $SET_AF; accounts: 2;"
+script_run remove "$USER_A" '' 128 | grep -q '^verified: audit record for run 128'
+script_run clear '' '' 129 | grep -q '^verified: audit record for run 129'
+[[ "$(admin "SELECT ai_quota_admin.preview_developer('dev')")" == "none|0|" ]]
+psql "$DB" -X -v ON_ERROR_STOP=1 -c 'SET ROLE migration_preflight_reader' -f supabase/diagnostics/verify_ai_quota_admin_integrity.sql >/dev/null
+echo 'PASS: up to two developers, add/remove/clear, set fingerprints, carry-over, cap, legacy audit and script verification'
+

@@ -29,7 +29,11 @@ BEGIN
     OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
       WHERE n.nspname='ai_quota_auth_probe' AND pg_catalog.has_function_privilege('ai_quota_admin_login',p.oid,'EXECUTE'))
     OR pg_catalog.has_table_privilege('ai_quota_admin_login',audit_table,'SELECT')
-    OR pg_catalog.has_column_privilege('ai_quota_admin_login','ai_quota.settings','developer_user_id','UPDATE') THEN
+    -- developer_user_id before 20261130090000, developer_user_ids after it.
+    OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+      WHERE a.attrelid='ai_quota.settings'::regclass AND a.attname IN ('developer_user_id','developer_user_ids')
+        AND NOT a.attisdropped AND a.attnum > 0
+        AND pg_catalog.has_column_privilege('ai_quota_admin_login','ai_quota.settings',a.attname,'UPDATE')) THEN
     RAISE EXCEPTION 'admin login has direct privileges';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace

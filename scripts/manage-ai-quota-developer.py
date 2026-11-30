@@ -20,6 +20,10 @@ UNSUPPORTED_LIBPQ_OVERRIDES = (
 )
 
 FINGERPRINT = re.compile(r"(?:none|[0-9a-f]{64})\Z")
+MEMBER = re.compile(r"[0-9a-f]{64}\Z")
+CHANGES = {"add", "remove", "clear"}
+MEMBER_CHANGES = {"add", "remove"}
+MAX_DEVELOPERS = 2
 ACTOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}\Z")
 
 
@@ -31,9 +35,9 @@ def validated_inputs(env: dict[str, str]) -> tuple[str, str, str, str, str, str,
     actor = env.get("GITHUB_ACTOR", "")
     run_id = env.get("GITHUB_RUN_ID", "")
     audit_run_id = env.get("ADMIN_AUDIT_RUN_ID", "")
-    if target not in EXPECTED_PROJECT_REFS or operation not in {"preview", "set", "clear", "audit"}:
+    if target not in EXPECTED_PROJECT_REFS or operation not in {"preview", "audit"} | CHANGES:
         raise ValueError("invalid target or operation")
-    if operation == "set":
+    if operation in MEMBER_CHANGES:
         try:
             parsed = uuid.UUID(new_id)
         except (ValueError, AttributeError):
@@ -41,7 +45,7 @@ def validated_inputs(env: dict[str, str]) -> tuple[str, str, str, str, str, str,
         if str(parsed) != new_id or parsed.int == 0:
             raise ValueError("invalid user ID")
     elif new_id:
-        raise ValueError("user ID must be empty for preview and clear")
+        raise ValueError("user ID must be empty for preview, clear and audit")
     if operation in {"preview", "audit"}:
         if expected:
             raise ValueError("expected fingerprint must be empty for preview")
@@ -84,12 +88,30 @@ PREVIEW_SQL = "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='15s'; S
 AUDIT_SQL = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='15s'; "
              "SELECT operation || '|' || actor || '|' || before_fingerprint || '|' || after_fingerprint "
              "FROM ai_quota_admin.audit_developer(:'target', :'audit_run_id'::bigint); COMMIT;\n")
-# Without a reviewed fingerprint, the current one is read inside the same statement.
+# Without a reviewed set fingerprint, the current one (first preview field) is read in the same statement.
 # change_developer still locks the row and rejects the change if it differs by then.
 CHANGE_SQL = ("BEGIN; SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='15s'; "
               "SELECT old_fingerprint || '|' || new_fingerprint FROM ai_quota_admin.change_developer("
-              ":'target', :'op', COALESCE(NULLIF(:'expected',''), ai_quota_admin.preview_developer(:'target')), "
+              ":'target', :'op', COALESCE(NULLIF(:'expected',''), "
+              "pg_catalog.split_part(ai_quota_admin.preview_developer(:'target'), '|', 1)), "
               "NULLIF(:'user_id','')::uuid, :'actor', :'run_id'::bigint); COMMIT;\n")
+
+
+def member_fingerprint(user_id: str) -> str:
+    return hashlib.sha256(user_id.encode("ascii")).hexdigest()
+
+
+def parse_preview(output: str) -> tuple[str, list[str]] | None:
+    """Parse '<set fingerprint>|<count>|<member fingerprints>'."""
+    parts = output.split("|")
+    if len(parts) != 3 or not FINGERPRINT.fullmatch(parts[0]) or not re.fullmatch(r"[0-9]", parts[1]):
+        return None
+    members = parts[2].split(",") if parts[2] else []
+    count = int(parts[1])
+    if (count != len(members) or count > MAX_DEVELOPERS or not all(MEMBER.fullmatch(m) for m in members)
+            or members != sorted(set(members)) or (count == 0) != (parts[0] == "none")):
+        return None
+    return parts[0], members
 
 
 def run_sql(psql: str, env: dict[str, str], variables: dict[str, str], sql: str) -> subprocess.CompletedProcess[str] | None:
@@ -108,8 +130,18 @@ def verify_change(psql: str, env: dict[str, str], variables: dict[str, str], bef
     current = run_sql(psql, env, variables, PREVIEW_SQL)
     if audit is None or current is None or audit.returncode != 0 or current.returncode != 0:
         return False
-    return (audit.stdout.strip() == "|".join((variables["op"], variables["actor"], before, after))
-            and current.stdout.strip() == after)
+    parsed = parse_preview(current.stdout.strip())
+    if parsed is None or parsed[0] != after:
+        return False
+    members = parsed[1]
+    op = variables["op"]
+    if op == "add" and member_fingerprint(variables["user_id"]) not in members:
+        return False
+    if op == "remove" and member_fingerprint(variables["user_id"]) in members:
+        return False
+    if op == "clear" and members:
+        return False
+    return audit.stdout.strip() == "|".join((op, variables["actor"], before, after))
 
 
 def main() -> int:
@@ -122,9 +154,9 @@ def main() -> int:
         print(f"admin operation: {exc}", file=sys.stderr)
         return 2
     if env.get("ADMIN_PREFLIGHT") == "1":
-        new_fingerprint = hashlib.sha256(new_id.encode("ascii")).hexdigest() if new_id else "none"
-        reviewed = expected or ("current value, read in the approved job" if op in {"set", "clear"} else "not applicable")
-        print(f"Target: {target}; operation: {op}; expected: {reviewed}; proposed: {new_fingerprint}; audit run: {audit_run_id or 'not applicable'}; run: {run_id}")
+        account = member_fingerprint(new_id) if new_id else "not applicable"
+        reviewed = expected or ("current set, read in the approved job" if op in CHANGES else "not applicable")
+        print(f"Target: {target}; operation: {op}; expected set: {reviewed}; account: {account}; audit run: {audit_run_id or 'not applicable'}; run: {run_id}")
         return 0
     psql = shutil.which("psql")
     if not psql:
@@ -141,22 +173,26 @@ def main() -> int:
         return 2
     output = result.stdout.strip()
     parts = output.split("|")
-    if (op == "preview" and (len(parts) != 1 or not FINGERPRINT.fullmatch(parts[0]))) or (
-        op == "audit" and (len(parts) != 4 or parts[0] not in {"set", "clear"} or not ACTOR.fullmatch(parts[1])
+    preview = parse_preview(output) if op == "preview" else None
+    if (op == "preview" and preview is None) or (
+        op == "audit" and (len(parts) != 4 or parts[0] not in {"set", "clear", "add", "remove"}
+                           or not ACTOR.fullmatch(parts[1])
                            or not all(FINGERPRINT.fullmatch(p) for p in parts[2:]))
     ) or (
-        op in {"set", "clear"} and (len(parts) != 2 or not all(FINGERPRINT.fullmatch(p) for p in parts)
-                             or (expected and parts[0] != expected)
-                             or parts[1] != (hashlib.sha256(new_id.encode("ascii")).hexdigest() if new_id else "none"))
+        op in CHANGES and (len(parts) != 2 or not all(FINGERPRINT.fullmatch(p) for p in parts)
+                           or (expected and parts[0] != expected) or parts[0] == parts[1]
+                           or (op == "clear" and parts[1] != "none"))
     ):
         print("admin operation: unexpected result; inspect state before any retry", file=sys.stderr)
         return 2
     if op == "preview":
-        print(f"current fingerprint: {parts[0]}")
+        assert preview is not None
+        print(f"current set fingerprint: {preview[0]}; accounts: {len(preview[1])}; "
+              f"account fingerprints: {', '.join(preview[1]) or 'none'}")
     elif op == "audit":
         print(f"audit run: {audit_run_id}; operation: {parts[0]}; actor: {parts[1]}; before: {parts[2]}; after: {parts[3]}")
     else:
-        print(f"change committed; before fingerprint: {parts[0]}; after fingerprint: {parts[1]}; run: {run_id}", flush=True)
+        print(f"change committed; before set fingerprint: {parts[0]}; after set fingerprint: {parts[1]}; run: {run_id}", flush=True)
         if not verify_change(psql, env, variables, parts[0], parts[1]):
             print("admin operation: change was committed but verification failed; do not retry; "
                   "run audit with this run ID and preview", file=sys.stderr)

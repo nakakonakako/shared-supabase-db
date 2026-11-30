@@ -9,16 +9,16 @@ on:
         type: choice
         options: [dev, production]
       operation:
-        description: set/clear verify themselves; preview/audit are for inspection
+        description: add/remove/clear verify themselves (up to two accounts); preview/audit are for inspection
         required: true
         type: choice
-        options: [preview, set, clear, audit]
+        options: [preview, add, remove, clear, audit]
       user_id:
-        description: Canonical Supabase UUID for set; empty for other operations
+        description: Canonical Supabase UUID for add/remove; empty for other operations
         required: false
         type: string
       expected_fingerprint:
-        description: Optional for set/clear to require a reviewed preview value; empty for preview/audit
+        description: Optional set fingerprint from a reviewed preview for add/remove/clear; empty for preview/audit
         required: false
         type: string
       audit_run_id:
