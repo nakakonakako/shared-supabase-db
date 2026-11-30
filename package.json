@@ -19,7 +19,8 @@
     "db:start": "supabase start",
     "db:stop": "supabase stop",
     "db:history:check": "python3 scripts/check-migration-history.py",
-    "test:sql:ai-quota-admin": "bash scripts/test-ai-quota-admin-postgres.sh"
+    "test:sql:ai-quota-admin": "bash scripts/test-ai-quota-admin-postgres.sh",
+    "test:sql:receipt-totals-schema": "bash scripts/run-receipt-totals-schema-sql-tests.sh"
   },
   "devDependencies": {
     "supabase": "2.117.0"
