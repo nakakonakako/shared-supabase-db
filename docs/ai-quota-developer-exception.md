@@ -1,6 +1,6 @@
 # 開発者の AI 利用例外
 
-管理者が `ai_quota.settings.developer_user_ids` に Supabase user ID を明示登録すると（最大2アカウント）、登録したアカウントの AI 利用（OCR・チャット・CSV 列推定）が、`unknown_usage_breaker` と個人・全体の日次回数制限の対象外となる。期限や追加回数の上限はなく、無効化まで有効。当初は OCR だけが対象だったが、`20261129120000_ai_quota_developer_exception_all_kinds.sql` でチャットと CSV 列推定にも広げ、`20261130090000_ai_quota_multiple_developers.sql` で1アカウントの `developer_user_id` を最大2件の `developer_user_ids` に置き換えた（適用時点の1件はそのまま引き継ぐ）。
+管理者が `ai_quota.settings.developer_user_ids` に Supabase user ID を明示登録すると（最大2アカウント）、登録したアカウントの AI 利用（OCR・チャット・CSV 列推定・支払い先の分類）が、`unknown_usage_breaker` と個人・全体の日次回数制限の対象外となる。期限や追加回数の上限はなく、無効化まで有効。当初は OCR だけが対象だったが、`20261129120000_ai_quota_developer_exception_all_kinds.sql` でチャットと CSV 列推定にも広げ、`20261130090000_ai_quota_multiple_developers.sql` で1アカウントの `developer_user_id` を最大2件の `developer_user_ids` に置き換えた（適用時点の1件はそのまま引き継ぐ）。
 
 各 AI 予約時に例外適用の有無を `ai_quota.requests.daily_limit_exempt` に保存する。例外付き要求は日次の個人・全体件数には含めない。設定の無効化や対象変更後も過去の判定は維持し、通常ユーザーの全体枠を消費しない。無効化後の新規要求は通常どおり計上する。既存の履歴は非例外として扱う。対象を広げる前のチャット・CSV 列推定の記録も非例外のまま変えない。
 

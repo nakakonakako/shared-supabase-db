@@ -12,6 +12,7 @@
     "test:sql:data-deletion": "bash scripts/run-price-memo-data-deletion-sql-tests.sh",
     "test:sql:receipt-data-deletion": "bash scripts/run-receipt-data-deletion-sql-tests.sh",
     "test:sql:receipt-private-broadcast": "bash scripts/run-receipt-private-broadcast-sql-tests.sh",
+    "test:sql:receipt-store-categories": "bash scripts/run-receipt-store-categories-sql-tests.sh",
     "test:sql:private-broadcast": "bash scripts/run-price-memo-private-broadcast-sql-tests.sh",
     "test:sql:folder-reading-schema": "bash scripts/run-price-folder-reading-schema-sql-tests.sh",
     "test:sql:contract": "bash scripts/test-db-contract-postgres.sh",
