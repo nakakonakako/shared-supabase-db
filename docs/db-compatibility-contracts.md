@@ -75,7 +75,7 @@ python3 scripts/check-db-contract.py path/to/contract.json
 
 契約本文はアプリリポジトリ内のファイルを正本とし、shared側には複製しない。shared側の参照は`repository`、`path`、完全な40桁commit SHAで固定し、branch/tag名には追従しない。現在の初期検証revisionは`price-memo`の`7620cc8e43ef1defeaa0700d6ad0d509097ae52d`と`receipt-manager`の`2c6803cdd7dbc31d441c822df23027f2ddc3f6ce`。このSHAは実際の本番稼働revisionを表さない。
 
-`scripts/consumer_db_contracts.py`はGitHub公開Commit APIで指定SHAと応答の完全一致を確認し、その後`raw.githubusercontent.com/<repo>/<sha>/<path>`から取得する。トークンや追加Secretは使用しない。取得、SHA確認、UTF-8 JSON decode、v1形式、期待する`app_id`のいずれかが失敗した場合はDB照合へ進まない。契約ファイルはworkflow runnerの一時領域にだけ保存する。
+`scripts/consumer_db_contracts.py`はGitHub公開Commit APIで指定SHAと応答の完全一致を確認し、その後Contents APIで同じSHAのファイルを取得する。workflowではGitHubが自動発行する`github.token`（`contents: read`）を`GH_TOKEN`として渡す。認証なしのAPIはIPアドレスごとの上限が小さく、共有ランナーでは他の利用者の分で上限に達するため。追加Secretは使用せず、手元の実行では`GH_TOKEN`を省略できる。通信エラー、403、429、5xxは間隔をあけて計3回まで試し、失敗した場合はHTTP statusと上限到達の有無だけをログに残す。取得、SHA確認、UTF-8 JSON decode、v1形式、期待する`app_id`のいずれかが失敗した場合はDB照合へ進まない。契約ファイルはworkflow runnerの一時領域にだけ保存する。
 
 `.github/workflows/db-check.yml`は`workflow_dispatch`専用でmainからのみ実行でき、最新main SHAを確認する。DB接続前のstepで両契約の取得と形式検証を完了し、`target`に対応するDB check Environmentの`migration_preflight_login`資格情報を使って各契約を別々のread-only transactionで照合する。結果は契約ごとに`STATIC PASS`、`CONTRACT MISMATCH`、`EXECUTION ERROR`を出し、両方の成功時だけaggregateを成功とする。接続・出力形式・取得・形式の不明結果はfail-closed。契約の判定は同じworkflowのmigration履歴判定とは別の結果として扱う。
 

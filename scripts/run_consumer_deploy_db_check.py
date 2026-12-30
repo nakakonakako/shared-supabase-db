@@ -44,6 +44,15 @@ def require_success(command: list[str], label: str, *, cwd: Path | None = None, 
     return result.stdout.strip()
 
 
+def report_contract_failure(result: subprocess.CompletedProcess[str]) -> str:
+    """Print only the verifier's own result lines and return them."""
+    lines = (result.stdout + result.stderr).splitlines()
+    safe_output = "\n".join(line for line in lines if re.match(r"^(price-memo|receipt-manager|DB contract aggregate):", line))
+    if safe_output:
+        print(safe_output, file=sys.stderr)
+    return safe_output
+
+
 def main() -> int:
     app_id = os.environ.get("INPUT_APP_ID", "")
     app_sha = os.environ.get("INPUT_APP_COMMIT_SHA", "")
@@ -64,8 +73,11 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="consumer-db-contract-") as temp:
             contracts_dir = Path(temp) / "contracts"
             contract_command = [sys.executable, str(HERE / "verify-consumer-db-contracts.py"), "--validate-only", "--contracts-dir", str(contracts_dir), "--app-id", app_id, "--app-commit", app_sha]
-            contract_format = require_success(contract_command, "application contract retrieval/format validation")
-            print(contract_format)
+            contract_format = run(contract_command)
+            if contract_format.returncode != 0:
+                report_contract_failure(contract_format)
+                raise GateError(f"application contract retrieval/format validation failed (exit {contract_format.returncode})")
+            print(contract_format.stdout.strip())
 
             shared_sha = remote_main(SHARED_REPOSITORY)
             clone = Path(temp) / "shared"
@@ -94,9 +106,7 @@ def main() -> int:
 
             contract = run([sys.executable, str(HERE / "verify-consumer-db-contracts.py"), "--contracts-dir", str(contracts_dir), "--app-id", app_id, "--app-commit", app_sha])
             if contract.returncode != 0:
-                safe_output = "\n".join(line for line in (contract.stdout + contract.stderr).splitlines() if re.match(r"^(price-memo|receipt-manager|DB contract aggregate):", line))
-                if safe_output:
-                    print(safe_output, file=sys.stderr)
+                safe_output = report_contract_failure(contract)
                 result_kind = "CONTRACT MISMATCH" if "CONTRACT MISMATCH" in safe_output else "EXECUTION ERROR"
                 raise GateError(f"{app_id}: {result_kind} (catalog verification failed, exit {contract.returncode})")
             print(contract.stdout.strip())

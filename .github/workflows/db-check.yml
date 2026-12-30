@@ -83,6 +83,8 @@ jobs:
             echo '- Migration inventory validation: PASS (filenames and SHA256SUMS)'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Fetch and validate both pinned contracts before DB access
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify-consumer-db-contracts.py --validate-only --contracts-dir "$RUNNER_TEMP/db-contracts"
       - name: Verify PostgreSQL client
         run: python3 scripts/verify-psql-client.py
