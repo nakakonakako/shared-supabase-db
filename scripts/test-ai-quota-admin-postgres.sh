@@ -142,3 +142,12 @@ script_run clear '' '' 129 | grep -q '^verified: audit record for run 129'
 psql "$DB" -X -v ON_ERROR_STOP=1 -c 'SET ROLE migration_preflight_reader' -f supabase/diagnostics/verify_ai_quota_admin_integrity.sql >/dev/null
 echo 'PASS: up to two developers, add/remove/clear, set fingerprints, carry-over, cap, legacy audit and script verification'
 
+# --- 20261230201000: the 'store_category' kind ------------------------------
+psql "$DB" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261230201000_ai_quota_store_category.sql >/dev/null
+psql "$DB" -X -v ON_ERROR_STOP=1 -q -c "INSERT INTO supabase_migrations.schema_migrations(version) VALUES ('20261230201000')"
+psql "$DB" -X -v ON_ERROR_STOP=1 -c 'SET ROLE migration_preflight_reader' -f supabase/diagnostics/verify_s1_06_ai_quota_integrity.sql >/dev/null
+psql "$DB" -X -v ON_ERROR_STOP=1 -c 'SET ROLE migration_preflight_reader' -f supabase/diagnostics/verify_ai_quota_admin_integrity.sql >/dev/null
+# The replaced claim still behaves the same for the existing kinds.
+psql "$DB" -X -v ON_ERROR_STOP=1 -f supabase/tests/ai_quota/test_multiple_developers.sql >/dev/null
+psql "$DB" -X -v ON_ERROR_STOP=1 -f supabase/tests/ai_quota/test_store_category.sql >/dev/null
+echo 'PASS: store_category kind, its limits and its own concurrency slot'
