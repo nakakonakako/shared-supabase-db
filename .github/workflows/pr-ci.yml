@@ -101,6 +101,30 @@ jobs:
         env:
           RECEIPT_DATA_DELETION_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/receipt_data_deletion_test
 
+  sql-receipt-private-broadcast:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: receipt_private_broadcast_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d receipt_private_broadcast_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run test:sql:receipt-private-broadcast
+        env:
+          RECEIPT_BROADCAST_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/receipt_private_broadcast_test
+
   sql-private-broadcast:
     runs-on: ubuntu-latest
     services:
