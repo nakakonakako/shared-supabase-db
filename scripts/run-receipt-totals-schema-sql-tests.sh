@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable test for 20261130120000_receipt_totals_and_csv_source.sql.
+# Disposable test for 20261230130000_receipt_and_statement_include_in_totals.sql.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -79,43 +79,41 @@ INSERT INTO public.csv_transactions (id, user_id, date, store, price) VALUES
   ('20000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', '2026-11-03', 'Card store', 900);
 SQL
 
-psql -X -w -v ON_ERROR_STOP=1 -q -f supabase/migrations/20261130120000_receipt_totals_and_csv_source.sql
+psql -X -w -v ON_ERROR_STOP=1 -q -f supabase/migrations/20261230130000_receipt_and_statement_include_in_totals.sql
 
 state="$(psql -X -w -v ON_ERROR_STOP=1 -Atqc "
   SELECT
-    -- Existing rows are untouched and NULL (automatic / unnamed).
+    -- Existing rows are untouched and NULL (automatic).
     (SELECT count(*) = 2 AND bool_and(include_in_totals IS NULL) FROM public.receipts)
-    AND (SELECT count(*) = 1 AND bool_and(source_name IS NULL) FROM public.csv_transactions)
+    AND (SELECT count(*) = 1 AND bool_and(include_in_totals IS NULL) FROM public.csv_transactions)
     -- Nullable, no default.
     AND (SELECT a.atttypid = 'boolean'::regtype AND NOT a.attnotnull AND NOT a.atthasdef
          FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.receipts'::regclass AND a.attname = 'include_in_totals')
-    AND (SELECT a.atttypid = 'text'::regtype AND NOT a.attnotnull AND NOT a.atthasdef
-         FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.csv_transactions'::regclass AND a.attname = 'source_name')
+    AND (SELECT a.atttypid = 'boolean'::regtype AND NOT a.attnotnull AND NOT a.atthasdef
+         FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.csv_transactions'::regclass AND a.attname = 'include_in_totals')
     AND pg_catalog.col_description('public.receipts'::regclass,
           (SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid = 'public.receipts'::regclass AND attname = 'include_in_totals')) IS NOT NULL
+    AND pg_catalog.col_description('public.csv_transactions'::regclass,
+          (SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid = 'public.csv_transactions'::regclass AND attname = 'include_in_totals')) IS NOT NULL
     -- RLS, policies and grants unchanged; the new columns are covered by table grants.
     AND (SELECT bool_and(relrowsecurity) FROM pg_catalog.pg_class WHERE oid IN ('public.receipts'::regclass, 'public.csv_transactions'::regclass))
     AND (SELECT count(*) = 2 FROM pg_catalog.pg_policy WHERE polrelid IN ('public.receipts'::regclass, 'public.csv_transactions'::regclass))
     AND pg_catalog.has_column_privilege('authenticated', 'public.receipts', 'include_in_totals', 'UPDATE')
-    AND pg_catalog.has_column_privilege('authenticated', 'public.csv_transactions', 'source_name', 'INSERT')
+    AND pg_catalog.has_column_privilege('authenticated', 'public.csv_transactions', 'include_in_totals', 'UPDATE')
     AND NOT pg_catalog.has_column_privilege('anon', 'public.receipts', 'include_in_totals', 'SELECT')
+    AND NOT pg_catalog.has_column_privilege('anon', 'public.csv_transactions', 'include_in_totals', 'SELECT')
 ")"
 [[ "$state" == t ]] || { echo "Column shape, existing rows, RLS or grants are not as expected." >&2; exit 1; }
 
 psql -X -w -v ON_ERROR_STOP=1 -q <<'SQL'
 UPDATE public.receipts SET include_in_totals = true WHERE id = '10000000-0000-4000-8000-000000000002';
 UPDATE public.receipts SET include_in_totals = NULL WHERE id = '10000000-0000-4000-8000-000000000002';
-INSERT INTO public.csv_transactions (id, user_id, date, store, price, source_name) VALUES
-  ('20000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', '2026-11-04', 'Cafe', 450, '楽天カード'),
-  ('20000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001', '2026-11-05', 'Cafe', 450, repeat('あ', 50));
+UPDATE public.csv_transactions SET include_in_totals = false WHERE id = '20000000-0000-4000-8000-000000000001';
+UPDATE public.csv_transactions SET include_in_totals = NULL WHERE id = '20000000-0000-4000-8000-000000000001';
+-- The running app inserts without the new columns.
+INSERT INTO public.csv_transactions (id, user_id, date, store, price) VALUES
+  ('20000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', '2026-11-04', 'Cafe', 450);
 SQL
-
-for bad in "''" "'  '" "' 楽天カード'" "'楽天カード '" "repeat('あ', 51)"; do
-  if psql -X -w -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.csv_transactions (id, user_id, date, store, price, source_name) VALUES (gen_random_uuid(), '00000000-0000-4000-8000-000000000001', '2026-11-06', 'Cafe', 1, $bad)" >/dev/null 2>&1; then
-    echo "source_name check accepted $bad." >&2
-    exit 1
-  fi
-done
 
 python3 - <<'PY'
 import json
@@ -123,11 +121,11 @@ import os
 
 from scripts.db_contract import validate_contract, verify_catalog
 
-# receipt-manager's next contract (1.1.0) lists the new columns.
+# receipt-manager's next contract (1.2.0) lists the new columns.
 contract = validate_contract({
     "format_version": 1,
     "app_id": "receipt-manager",
-    "contract_version": "1.1.0",
+    "contract_version": "1.2.0",
     "capabilities": {
         "tables": [
             {
@@ -147,7 +145,7 @@ contract = validate_contract({
                 "schema": "public", "name": "csv_transactions", "relation_kind": "table",
                 "columns": [
                     {"name": "id", "type": "uuid", "nullable": False},
-                    {"name": "source_name", "type": "text", "nullable": True},
+                    {"name": "include_in_totals", "type": "boolean", "nullable": True},
                 ],
                 "constraints": [{"kind": "primary_key", "columns": ["id"]}],
                 "rls": {"enabled": True, "forced": False, "policies": [
@@ -163,8 +161,8 @@ contract = validate_contract({
 results = verify_catalog(contract, env=os.environ.copy())
 failed = [result.label for result in results if not result.passed]
 if failed:
-    raise SystemExit(f"receipt-manager 1.1.0 contract fragment failed: {json.dumps(failed, ensure_ascii=False)}")
-print(f"PASS: receipt-manager 1.1.0 contract fragment ({len(results)} catalog assertions)")
+    raise SystemExit(f"receipt-manager 1.2.0 contract fragment failed: {json.dumps(failed, ensure_ascii=False)}")
+print(f"PASS: receipt-manager 1.2.0 contract fragment ({len(results)} catalog assertions)")
 PY
 
-echo 'PASS: include_in_totals and source_name are nullable additions that keep rows, RLS and grants'
+echo 'PASS: include_in_totals on receipts and csv_transactions is a nullable addition that keeps rows, RLS and grants'

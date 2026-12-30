@@ -20,7 +20,7 @@ npm ci
 npm run check
 ```
 
-SQLテスト6系統は専用の新しいPostgreSQLクラスター上で実行する。ReaderテストはPostgreSQL 17コンテナを自動起動する。AI quotaテストはクラスター全体にロールを作るため、他のSQLテストともクラスターを分ける。
+SQLテスト8系統は専用の新しいPostgreSQLクラスター上で実行する。ReaderテストはPostgreSQL 17コンテナを自動起動する。AI quotaテストはクラスター全体にロールを作るため、他のSQLテストともクラスターを分ける。
 
 ```sh
 AI_QUOTA_TEST_ALLOW_DISPOSABLE_DB=YES \
@@ -28,10 +28,13 @@ AI_QUOTA_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/ai_quota_test \
   npm run test:sql:ai-quota
 PRICE_MEMO_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/price_memo_data_deletion_test \
   npm run test:sql:data-deletion
+RECEIPT_DATA_DELETION_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/receipt_data_deletion_test \
+  npm run test:sql:receipt-data-deletion
 PRICE_MEMO_BROADCAST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/price_memo_private_broadcast_test \
   npm run test:sql:private-broadcast
 npm run test:sql:migration-reader
 PRICE_FOLDER_READING_SCHEMA_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/price_folder_reading_schema_test npm run test:sql:folder-reading-schema
+RECEIPT_TOTALS_SCHEMA_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/receipt_totals_schema_test npm run test:sql:receipt-totals-schema
 DB_CONTRACT_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/db_contract_test \
   npm run test:sql:contract
 ```
