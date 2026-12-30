@@ -39,4 +39,5 @@ runs:
         PGPASSWORD: ${{ inputs.reader-password }}
         PGSSLMODE: require
         PGCONNECT_TIMEOUT: "10"
+        GH_TOKEN: ${{ github.token }}
       run: python3 "$GITHUB_ACTION_PATH/../../../scripts/run_consumer_deploy_db_check.py"

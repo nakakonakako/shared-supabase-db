@@ -49,6 +49,8 @@ jobs:
             --base-ref "${GITHUB_SHA}^1" \
             --only-immutability
       - name: Fetch and validate pinned app contracts before DB access
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify-consumer-db-contracts.py --validate-only --contracts-dir "$RUNNER_TEMP/db-contracts"
 
   preflight:
@@ -82,6 +84,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Recheck latest main and validate contracts before DB access
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 scripts/assert-latest-main.py "$GITHUB_SHA"
@@ -246,6 +250,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Validate pinned contracts before DB access
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 scripts/verify-consumer-db-contracts.py --validate-only --contracts-dir "$RUNNER_TEMP/db-contracts"
